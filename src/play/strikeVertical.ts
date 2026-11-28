@@ -36,7 +36,12 @@ function resize() {
   else { viewW = WALL * 2 + 0.2; viewH = viewW / asp; viewB = -(viewH - 16) * 0.5; }
   cam.left = -viewW / 2; cam.right = viewW / 2; cam.bottom = viewB; cam.top = viewB + viewH; cam.updateProjectionMatrix();
 }
-addEventListener('resize', resize); resize();
+function onViewChange() { resize(); }
+addEventListener('resize', onViewChange);
+addEventListener('fullscreenchange', onViewChange);
+addEventListener('webkitfullscreenchange', onViewChange);
+visualViewport?.addEventListener('resize', onViewChange);
+onViewChange();
 const toWorld = (cx: number, cy: number) => { const r = renderer.domElement.getBoundingClientRect(); return new THREE.Vector2(cam.left + ((cx - r.left) / r.width) * viewW, viewB + (1 - (cy - r.top) / r.height) * viewH); };
 const toScreen = (x: number, y: number) => ({ x: ((x - cam.left) / viewW) * stage.clientWidth, y: (1 - (y - viewB) / viewH) * stage.clientHeight });
 
@@ -202,8 +207,8 @@ const LEVELS: Level[] = [
 ];
 
 // ---------- game state ----------
-type State = 'aim' | 'drag' | 'fly' | 'end';
-let state: State = 'aim', lvl = 0, score = 0, shotsLeft = 0, levelScore0 = 0, prewarm = 0, flyT = 0, slowT = 0;
+type State = 'title' | 'aim' | 'drag' | 'fly' | 'end';
+let state: State = 'title', lvl = 0, score = 0, shotsLeft = 0, levelScore0 = 0, prewarm = 0, flyT = 0, slowT = 0;
 let chancla: { body: CANNON.Body; mesh: THREE.Mesh } | null = null;
 const spent: { body: CANNON.Body; mesh: THREE.Mesh; t: number }[] = [];
 const chanclaGeo = new THREE.PlaneGeometry(1.4, 1.4);
@@ -358,7 +363,29 @@ function frame(now: number) {
 
 initAudioControls('fling', (m) => { muted = m; A.setMuted(m); });
 void muted;
+
+function requestGameFullscreen() {
+  const doc = document as Document & { webkitFullscreenElement?: Element };
+  const root = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+  const req = root.requestFullscreen?.bind(root) ?? root.webkitRequestFullscreen?.bind(root);
+  if (!req) return;
+  try { void Promise.resolve(req()).catch(() => { /* Safari or a browser policy may deny this */ }); }
+  catch { /* Fullscreen API not available */ }
+}
+
+function beginPlay() {
+  if (state !== 'title') return;
+  $('title').classList.add('hidden');
+  stage.classList.remove('on-title');
+  requestGameFullscreen();
+  A.unlock();
+  startLevel(0);
+}
+$('play').addEventListener('click', (e) => { e.stopPropagation(); beginPlay(); });
+
 // small test hook (headless checks): state, targets, and a scripted launch
-(window as any).__sv = { get state() { return state; }, get level() { return lvl + 1; }, get score() { return score; }, get shotsLeft() { return shotsLeft; }, get ch() { return chancla ? [+chancla.body.position.x.toFixed(2), +chancla.body.position.y.toFixed(2), +chancla.body.velocity.x.toFixed(2), +chancla.body.velocity.y.toFixed(2)] : null; }, targetsLeft, targets: () => objs.filter((o) => !o.dead && (o.kind === 'skull' || o.kind === 'boss')).map((o) => [o.kind, +o.body.position.x.toFixed(2), +o.body.position.y.toFixed(2)]), launch: (vx: number, vy: number) => { if (state === 'aim') { const k = PULL_MAX / VMAX; launch(SLING.x - vx * k, Math.max(GROUND + 0.6, SLING.y - vy * k), vx, vy); } }, G, VMAX };
-startLevel(0);
+(window as any).__sv = { get state() { return state; }, get level() { return lvl + 1; }, get score() { return score; }, get shotsLeft() { return shotsLeft; }, get ch() { return chancla ? [+chancla.body.position.x.toFixed(2), +chancla.body.position.y.toFixed(2), +chancla.body.velocity.x.toFixed(2), +chancla.body.velocity.y.toFixed(2)] : null; }, targetsLeft, targets: () => objs.filter((o) => !o.dead && (o.kind === 'skull' || o.kind === 'boss')).map((o) => [o.kind, +o.body.position.x.toFixed(2), +o.body.position.y.toFixed(2)]), launch: (vx: number, vy: number) => { if (state === 'aim') { const k = PULL_MAX / VMAX; launch(SLING.x - vx * k, Math.max(GROUND + 0.6, SLING.y - vy * k), vx, vy); } }, beginPlay, G, VMAX };
 requestAnimationFrame(frame);
