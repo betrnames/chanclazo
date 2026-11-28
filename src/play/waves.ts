@@ -217,7 +217,7 @@ interface Kid {
   sheet: Sheet; map: THREE.Texture; edgeMat: THREE.Material; anim: AnimName; animT: number; frameKey: number;
   x: number; z: number; lane: number; speed: number; hp: number; maxHp: number; h: number; w: number; golden: boolean;
   phase: number; flashT: number; stagger: number; ko: number; koSpin: number; koVy: number; koY: number; dead: boolean; wob: number; wobA: number; eat: number; eatAnim: number;
-  bite?: THREE.Sprite; eatBody?: THREE.Mesh; fallBody?: THREE.Sprite; llama?: THREE.Sprite; popped?: boolean;
+  bite?: THREE.Sprite; eatBody?: THREE.Mesh; fallBody?: THREE.Sprite; llama?: THREE.Sprite; popped?: boolean; llamaBoom?: boolean;
   soulWind: number; soulThrew: boolean; soulCharge?: THREE.Sprite; stuck: number; wasStuck: boolean; freeze: number;
 }
 interface Shot { obj: THREE.Group; p: THREE.Vector3; v: THREE.Vector3; spent: number; spin: number; yaw: number; target?: Kid; born: number; bomb?: boolean; snack?: boolean; freeze?: boolean; pinata?: boolean; lane?: number; fromSticky?: boolean }
@@ -385,6 +385,23 @@ function spawnKid(kind: Kind, lane: number, speed: number, golden = false): Kid 
 }
 function kidCenter(k: Kid, out = new THREE.Vector3()): THREE.Vector3 { return out.set(k.root.position.x, k.h * 0.55, k.root.position.z); }
 function alive(k: Kid): boolean { return k.ko < 0 && !k.dead; }
+/** True while the piñata has turned this kid into a llama (frenzy window, or after a pop until they burst). */
+function isLlama(k: Kid): boolean { return !k.dead && (clock < pinataUntil || k.popped === true); }
+const LLAMA_JUMP = 0.42;
+function burstLlama(k: Kid): void {
+  if (k.llamaBoom) return;
+  k.llamaBoom = true;
+  const at = kidCenter(k, new THREE.Vector3());
+  at.y = Math.max(at.y, (k.koY || 0) + k.h * 0.45);
+  const pan = THREE.MathUtils.clamp(k.root.position.x / 3, -1, 1);
+  fx.ring(at, 2.4, 0xff3d9a); fx.ring(at.clone().setY(at.y + 0.25), 1.5, 0xffd23f);
+  fx.sparks(at, PREFER_LOW ? 16 : 24, 0xff3d9a, 7, 5);
+  fx.sparks(at, PREFER_LOW ? 12 : 18, 0xffd23f, 6, 4);
+  fx.sparks(at, PREFER_LOW ? 8 : 12, 0x1ec8c8, 5, 3);
+  if (k.llama) k.llama.visible = false;
+  sfx.sfxPinata(pan); sfx.sfxBoom();
+  shake = Math.min(1, shake + 0.55);
+}
 function setFrame(k: Kid, anim: AnimName, i: number): void {
   const n = anim === 'walk' ? k.sheet.walkN : anim === 'hit' ? k.sheet.hitN : k.sheet.koN;
   const A = ANIM[anim], col = Math.min(n - 1, i), key = A.row * 16 + col; if (key === k.frameKey) return; k.frameKey = key;
@@ -726,9 +743,9 @@ function hitKid(k: Kid, s?: Shot, dmg = 1, quiet = false): void {
     if (!quiet) popText(k, big ? (dmg > 1 ? `BOOM −${dmg}` : `${k.hp}/${k.maxHp}`) : 'OUCH!', 'bad'); return;
   }
   // knocked out
-  k.ko = 0; k.koSpin = k.kind === 'girl' ? -1 : 0; k.koVy = 2.6; k.koY = 0; playAnim(k, 'ko');
+  k.ko = 0; k.koSpin = k.kind === 'girl' && !k.popped ? -1 : 0; k.koVy = k.popped ? 7.4 : 2.6; k.koY = 0; playAnim(k, 'ko');
   k.mat.transparent = true; k.mat.alphaTest = 0.05; k.mat.depthWrite = false;
-  if (!quiet) sfx.sfxRattle(pan);
+  if (!quiet && !k.popped) sfx.sfxRattle(pan);
   knocked++;
   combo = clock - comboT < 1.3 ? combo + 1 : 1; comboT = clock;
   const base = k.kind === 'lucha' ? 1500 : k.kind === 'jefe' ? 300 : k.kind === 'girl' ? 150 : k.kind === 'calaca' ? 130 : 100;
@@ -744,14 +761,12 @@ function hitKid(k: Kid, s?: Shot, dmg = 1, quiet = false): void {
     popText(k, '+STICKY', 'big');
   }
   if (k.golden) startRapid();
-  poof(at, k.kind === 'lucha' ? 70 : k.kind === 'jefe' ? 46 : 30);
-  if (k.popped && !quiet) {
-    fx.sparks(at, 16, 0xff3d9a, 6, 4); fx.sparks(at, 12, 0xffd23f, 5, 3); fx.sparks(at, 8, 0x1ec8c8, 4, 3);
-    sfx.sfxPinata(pan);
-  }
-  if (!quiet) { fx.sparks(at, PREFER_LOW ? 8 : 14, 0xffd36b, 4); fx.sparks(at, PREFER_LOW ? 5 : 8, 0xff8c1a, 3); sfx.sfxShimmer(k.kind === 'lucha' ? 1 : 0.6); }
-  if (!quiet && clock >= rapidUntil) hitStop.stop(k.kind === 'lucha' ? 160 : 40);
-  if (k.kind === 'lucha') { boss = undefined; shake = 1; fx.ring(at, 3.2); banner('¡LUCHADOR DOWN!', bombs < BOMB_MAX ? '+1 chancla BOMB 💣' : 'Bombs full'); if (bombs < BOMB_MAX) giveBomb(1); }
+  if (!k.popped) poof(at, k.kind === 'lucha' ? 70 : k.kind === 'jefe' ? 46 : 30);
+  // Llamas jump first; burstLlama() explodes them at the apex (no confetti, code-only sparks).
+  if (!k.popped && !quiet) { fx.sparks(at, PREFER_LOW ? 8 : 14, 0xffd36b, 4); fx.sparks(at, PREFER_LOW ? 5 : 8, 0xff8c1a, 3); sfx.sfxShimmer(k.kind === 'lucha' ? 1 : 0.6); }
+  if (!quiet && !k.popped && clock >= rapidUntil) hitStop.stop(k.kind === 'lucha' ? 160 : 40);
+  if (k.kind === 'lucha' && !k.popped) { boss = undefined; shake = 1; fx.ring(at, 3.2); banner('¡LUCHADOR DOWN!', bombs < BOMB_MAX ? '+1 chancla BOMB 💣' : 'Bombs full'); if (bombs < BOMB_MAX) giveBomb(1); }
+  if (k.kind === 'lucha' && k.popped) boss = undefined;
 }
 // ───────────────────────── chancla BOMB power-up ─────────────────────────
 const bombProto = (() => {
@@ -1039,7 +1054,7 @@ function tickConchas(dt: number): void {
     const c = conchas[i];
     let eater: Kid | undefined;
     for (const k of kids) {
-      if (k.dead || k.ko >= 0 || k.lane !== c.lane) continue;
+      if (k.dead || k.ko >= 0 || isLlama(k) || k.lane !== c.lane) continue;
       if (k.z < c.z - 0.9 || k.z > c.z + 0.08) continue;
       if (!eater || k.z > eater.z) eater = k;
     }
@@ -1136,7 +1151,15 @@ function tickMines(dt: number): void {
 function beginPinataFrenzy(): void {
   pinataUntil = clock + 5;
   llamaMap();
-  banner('¡PIÑATAS!', 'Hit them — 5 seconds');
+  for (const k of kids) {
+    if (!alive(k)) continue;
+    k.eat = 0;
+    k.soulWind = 0;
+    if (k.soulCharge) k.soulCharge.visible = false;
+    // Don't let a mid-line transform drain a heart when the frenzy ends.
+    if (k.z >= LINE_Z - 0.08) k.z = LINE_Z - 0.2;
+  }
+  banner('¡PIÑATAS!', 'Hit them — jump and pop');
   sfx.sfxPinata(0);
 }
 function ensureLlama(k: Kid): THREE.Sprite {
@@ -1421,7 +1444,7 @@ function maybeStartSoul(): void {
   const mid: Kid[] = [];
   const wts: number[] = [];
   for (const k of kids) {
-    if (!alive(k) || k.soulThrew || k.soulWind > 0 || k.eat > 0) continue;
+    if (!alive(k) || isLlama(k) || k.soulThrew || k.soulWind > 0 || k.eat > 0) continue;
     if (k.z < SPAWN_Z + 2.0 || k.z > LINE_Z - 1.85) continue;
     mid.push(k);
     wts.push(k.kind === 'lucha' ? 3.2 : k.kind === 'jefe' ? 2.2 : k.kind === 'girl' ? 1.1 : 1);
@@ -1444,7 +1467,10 @@ function tickSouls(dt: number): void {
       if (k.soulCharge) k.soulCharge.visible = false;
       continue;
     }
-    if (k.soulWind > 0) {
+    if (isLlama(k)) {
+      k.soulWind = 0;
+      if (k.soulCharge) k.soulCharge.visible = false;
+    } else if (k.soulWind > 0) {
       if (k.freeze > 0) { if (k.soulCharge) k.soulCharge.visible = true; }
       else {
         ensureCharge(k);
@@ -1924,19 +1950,32 @@ function frame(now: number): void {
     k.flashT = Math.max(0, k.flashT - dt * 4); k.flashMat.opacity = k.flashT * 0.95;
     if (k.ko >= 0) {
       // knock-out: small pop, the atlas KO frames do the fall, then fade
+      // llamas jump first, then burstLlama() explodes them at the apex
       k.ko += dt; k.koVy -= 14 * dt; k.koY = Math.max(0, k.koY + k.koVy * dt);
       k.root.position.y = k.koY;
-      k.root.position.z -= dt * 1.2;
+      if (!k.popped) k.root.position.z -= dt * 1.2;
+      if (k.popped) {
+        if (k.ko >= LLAMA_JUMP) burstLlama(k);
+        paintLlama(k, k.llamaBoom ? 0 : 1);
+        (k.shadow.material as THREE.MeshBasicMaterial).opacity = k.llamaBoom ? 0 : 0.7;
+        if (k.pips) k.pips.forEach((p) => { p.visible = false; });
+        if (k.aura) k.aura.visible = false;
+        if (k.hpBar) { k.hpBar.visible = false; k.hpFill!.visible = false; }
+        if (k.bite) k.bite.visible = false;
+        if (k.eatBody) k.eatBody.visible = false;
+        if (k.ko > LLAMA_JUMP + 0.12) { k.dead = true; kidGroup.remove(k.root); k.mat.dispose(); k.flashMat.dispose(); k.edgeMat.dispose(); /* shareTex: keep the atlas on the GPU */ if (k.bite) (k.bite.material as THREE.Material).dispose(); if (k.eatBody) { const m = k.eatBody.material as THREE.MeshBasicMaterial; m.dispose(); k.eatBody.geometry.dispose(); } if (k.fallBody) { const m = k.fallBody.material as THREE.SpriteMaterial; m.dispose(); } if (k.soulCharge) (k.soulCharge.material as THREE.Material).dispose(); if (k.llama) (k.llama.material as THREE.Material).dispose(); }
+        continue;
+      }
       const fade = THREE.MathUtils.clamp((1.15 - k.ko) / 0.45, 0, 1);
-      if (k.kind === 'girl' && !k.popped) {
+      if (k.kind === 'girl') {
         paintGirlFall(k);
         (k.fallBody!.material as THREE.SpriteMaterial).opacity = fade;
-      } else if (!k.popped) {
+      } else {
         setFrame(k, 'ko', Math.floor(k.ko * ANIM.ko.fps)); k.body.rotation.set(0.28, 0, 0); k.body.scale.set(1, 1, 1);
         k.mat.opacity = fade;
         k.body.visible = true;
       }
-      paintLlama(k, k.popped ? fade : 0);
+      paintLlama(k, 0);
       (k.shadow.material as THREE.MeshBasicMaterial).opacity = fade;
       if (k.pips) k.pips.forEach((p) => { p.visible = false; });
       if (k.aura) k.aura.visible = false;
@@ -1947,12 +1986,13 @@ function frame(now: number): void {
       continue;
     }
     if (state === 'play' || state === 'between') {
+      if (isLlama(k)) { k.eat = 0; k.soulWind = 0; }
       if (k.eat > 0 && k.freeze <= 0) { k.eat = Math.max(0, k.eat - dt); k.eatAnim += dt; } else if (k.freeze <= 0) k.eatAnim = 0;
       if (k.stuck > 0) k.stuck = Math.max(0, k.stuck - dt);
       if (k.freeze > 0) k.freeze = Math.max(0, k.freeze - dt);
       const stop = holdZ(k);
       const winding = k.soulWind > 0;
-      let sp = k.stuck > 0 || k.freeze > 0 ? 0 : k.stagger > 0 ? k.speed * 0.15 : winding ? k.speed * 0.22 : k.speed;
+      let sp = isLlama(k) || k.stuck > 0 || k.freeze > 0 ? 0 : k.stagger > 0 ? k.speed * 0.15 : winding ? k.speed * 0.22 : k.speed;
       if (stop !== undefined) sp *= 0.32; // the whole row slows down before the concha
       k.stagger = Math.max(0, k.stagger - dt);
       let nz = k.z + sp * dt;
@@ -2009,7 +2049,7 @@ function frame(now: number): void {
     }
     if (k.aura) { k.aura.material.opacity = 0.55 + Math.sin(s * 6) * 0.25; }
     paintLlama(k, clock < pinataUntil ? 1 : 0);
-    if (k.z >= LINE_Z && state === 'play') kidReachedLine(k);
+    if (k.z >= LINE_Z && state === 'play' && !isLlama(k)) kidReachedLine(k);
   }
   kids = kids.filter((k) => !k.dead);
   if (state === 'over') { for (const k of kids) if (alive(k)) { k.root.position.y = Math.abs(Math.sin(s * 9 + k.phase)) * 0.35; } }
@@ -2139,7 +2179,7 @@ Promise.all(texLoads).then(() => {
     };
   },
   state: () => ({ state, wave, hearts, score, knocked, thrown, kids: kids.filter(alive).length, toSpawn, shots: shots.length, petals: petals.length, rapid: clock < rapidUntil, bombs, booms, stickiesHeld, souls: souls.filter((so) => !so.dead).length, stickyField: fieldStickyCount(), boss: boss && alive(boss) ? { hp: boss.hp, maxHp: boss.maxHp, z: +boss.root.position.z.toFixed(2) } : null }),
-  kids: () => kids.filter(alive).map((k) => ({ kind: k.kind, x: +k.root.position.x.toFixed(2), z: +k.root.position.z.toFixed(2), hp: k.hp, golden: k.golden, lane: k.lane, llama: k.llama?.visible === true })),
+  kids: () => kids.filter((k) => !k.dead).map((k) => ({ kind: k.kind, x: +k.root.position.x.toFixed(2), z: +k.root.position.z.toFixed(2), y: +k.root.position.y.toFixed(2), hp: k.hp, golden: k.golden, lane: k.lane, llama: k.llama?.visible === true || isLlama(k), popped: !!k.popped, llamaBoom: !!k.llamaBoom, ko: +k.ko.toFixed(3), eat: +k.eat.toFixed(2), soulWind: +k.soulWind.toFixed(2) })),
   conchas: () => conchas.map((c) => ({ lane: c.lane, z: +c.z.toFixed(2), bites: c.bites })),
   crumbs: () => crumbs.length,
   giveSnack: (n = 1) => giveSnack(n),
